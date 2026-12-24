@@ -1,7 +1,7 @@
 import torch
 import math
 import matplotlib.pyplot as plt
-from filter_kernels.conv_layer import ConvLayer
+from filter_kernels.conv_layer import ConvLayer, SnakeLinearized
 
 def test_comp(x):
     a = ConvLayer(
@@ -14,6 +14,28 @@ def test_comp(x):
     )
 
     return (b @ a)(x) - b(a(x))
+
+def test_comp_snake(x):
+    a = ConvLayer(
+        weight=torch.randn((3, 2, 7)),
+        bias=torch.randn((3,))
+    )
+
+    features = 3
+    batch = 16
+    alpha = torch.randn((features,))
+    beta = torch.randn((features,))
+    snake = SnakeLinearized(features, alpha=alpha, beta=beta)
+    latent_dataset = torch.randn((batch, features, 44100))
+    snake.solve(latent_dataset)
+
+    #b = ConvLayer(
+    #    weight=torch.randn((4, 3, 7)),
+    #    bias=torch.randn((4,))
+    #)
+    # print("h:", (b @ snake).weight.shape)
+
+    return (snake @ a)(x) - snake.original(a(x))
 
 def test_add(x):
     a = ConvLayer(
@@ -65,13 +87,14 @@ def test_r_distrib(x):
 if __name__ == "__main__":
     TESTS = [
         test_comp,
+        test_comp_snake,
         test_add,
         test_l_distrib, 
         test_r_distrib
     ]
     for test in TESTS:
         x = torch.randn((2, 40))
-        error = test(x)
+        error = test(x).detach()
         fig, ax = plt.subplots()
         ax.imshow(error)
         ax.set_title(f"Error for {test.__name__}")

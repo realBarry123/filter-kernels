@@ -1,6 +1,7 @@
 from __future__ import annotations
 import torch
 from torch import nn
+from einops import rearrange
 
 class ConvLayer():
     """
@@ -45,11 +46,22 @@ class ConvLayer():
         bias = w2.sum(-1) @ b1 + b2
         return weight, bias
 
-    def __matmul__(self, other: ConvLayer):
-        weight, bias = self._combine_conv1d(
-            other.weight, other.bias, 
-            self.weight, self.bias
-        )
+    def __matmul__(self, other: ConvLayer | SnakeLinearized):
+        if isinstance(other, ConvLayer):
+            if self.weight.shape[1] != other.weight.shape[0]:
+                raise ValueError(f"shape mismatch: cannot compose convolutions of shape {self.weight.shape} and {other.weight.shape}")
+            weight, bias = self._combine_conv1d(
+                other.weight, other.bias, 
+                self.weight, self.bias
+            )
+        if isinstance(other, SnakeLinearized):
+            print(self.weight.shape)
+            other_weight = torch.diag(other.weight.detach().squeeze(-1).squeeze(0)).unsqueeze(-1)
+            print(other_weight.shape)
+            weight, bias = self._combine_conv1d(
+                other_weight, other.bias.detach(),
+                self.weight, self.bias
+            )
         return ConvLayer(weight=weight, bias=bias)
 
     def __add__(self, other: ConvLayer):
@@ -64,14 +76,72 @@ class ConvLayer():
     @staticmethod
     def _shuffle(x: torch.Tensor) -> torch.Tensor:
         rand_ids = torch.randperm(x.nelement())
-        return x.view(-1)[rand_ids].view(t.shape)
+        return x.view(-1)[rand_ids].view(x.shape)
     
     def shuffle(self):
         self.weight = self._shuffle(self.weight)
         self.bias = self._shuffle(self.bias)
-        
 
-def virtual_kernel(module: nn.Module, module_type: str) -> ConvLayer:
+class SnakeLinearized(nn.Module):
+    def __init__(self, features, module=None, alpha=None, beta=None):
+        super().__init__()
+        self.features = features
+        if module is not None:
+            alpha = module.alpha if not module.logscale else torch.exp(module.alpha)
+            beta = module.beta if not module.logscale else torch.exp(module.beta)
+        self.register_buffer(
+            "alpha", 
+            torch.zeros((features,)) if alpha is None 
+            else alpha.detach().clone()
+        )
+        self.register_buffer(
+            "beta", 
+            torch.zeros((features,)) if beta is None 
+            else beta.detach().clone()
+        )
+        # Initialize as identity
+        self.weight = torch.nn.Parameter(torch.ones(features))
+        self.bias = torch.nn.Parameter(torch.zeros(features))
+
+    def original(self, x):
+        # x: [batch, channels, time]
+        # self.alpha: [channels,]
+        # self.beta: [channels,]
+        print(self.alpha.unsqueeze(-1).shape, x.shape)
+        return torch.sin(self.alpha.unsqueeze(-1) * x) ** 2 / self.beta.unsqueeze(-1)
+
+    def forward(self, x):
+        # x: [batch, channels, time]
+        # self.weight: [channels,]
+        # self.bias: [channels,]
+        return x * self.weight.unsqueeze(-1) + self.bias.unsqueeze(-1)
+
+    def solve(self, x, y=None):
+        # x: [batch, channels, time]
+        if y is None: y = self.original(x)
+        xm = x.mean(dim=(0, 2), keepdim=True)
+        ym = y.mean(dim=(0, 2), keepdim=True)
+        w = ((x - xm) * (y - ym)).sum((0, 2), keepdim=True) / ((x - xm) ** 2).sum((0, 2), keepdim=True)
+        b = ym - w * xm
+        w = w.squeeze(0).squeeze(-1)
+        b = b.squeeze(0).squeeze(-1)
+        print("w:", w.shape)
+        print("b:", b.shape)
+        with torch.no_grad():
+            self.weight.copy_(w)
+            self.bias.copy_(b)
+
+    def __matmul__(self, other: ConvLayer):
+        self_weight = torch.diag(self.weight.detach().squeeze(-1).squeeze(0)).unsqueeze(-1)
+        print("w2:", self_weight.shape)
+        print("b2:", self.bias.shape)
+        print("b1:", other.bias.shape)
+        weight, bias = other._combine_conv1d(
+            other.weight, other.bias,
+            self_weight, self.bias.detach()
+        )
+        return ConvLayer(weight=weight, bias=bias)
+
     if module_type == "res_unit":
         residual_stream = ConvLayer(
             in_features=module.conv1.weight.shape[1],
