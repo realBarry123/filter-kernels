@@ -93,12 +93,12 @@ class SnakeLinearized(nn.Module):
         self.register_buffer(
             "alpha", 
             torch.zeros((features,)) if alpha is None 
-            else alpha.unsqueeze(0).unsqueeze(-1).detach().clone()
+            else alpha.squeeze(0).squeeze(-1).detach().clone()
         )
         self.register_buffer(
             "beta", 
             torch.zeros((features,)) if beta is None 
-            else beta.unsqueeze(0).unsqueeze(-1).detach().clone()
+            else beta.squeeze(0).squeeze(-1).detach().clone()
         )
         # Initialize as identity
         self.weight = torch.nn.Parameter(torch.ones(self.features))
@@ -144,31 +144,54 @@ class SnakeLinearized(nn.Module):
         )
         return ConvLayer(weight=weight, bias=bias)
 
+def oobleck_virtual_kernel(module: nn.Module, module_type: str, fit_snakes: bool = False, prev_latent: torch.Tensor = None) -> ConvLayer:
+    # prev_latent: [batch, channels, time]
     if module_type == "res_unit":
         residual_stream = ConvLayer(
             in_features=module.conv1.weight.shape[1],
             out_features=module.conv2.weight.shape[0]
         ) # identity kernel skip connection
-        return residual_stream + ConvLayer(module.conv1) * ConvLayer(module.conv2)
+        if fit_snakes:
+            snake1_new = SnakeLinearized(module.snake1)
+            snake1_new.solve(prev_latent)
+        return residual_stream + ConvLayer(module.conv2) @ ConvLayer(module.conv1)
     
     if module_type == "block":
         res_units = (module.res_unit1, module.res_unit2, module.res_unit3)
-        res_units = [virtual_kernel(unit, "res_unit") for unit in res_units]
+        latents = (prev_latent,)
+        if fit_snakes:
+            latents.append(module.res_unit1(latents[0]))
+            latents.append(module.res_unit2(latents[1]))
+            latents.append(module.res_unit3(latents[2]))
+            res_units = [oobleck_virtual_kernel(
+                unit, 
+                "res_unit", 
+                fit_snakes=True,
+                prev_latent=prev_latent
+            ) for unit, prev_latent in zip(res_units, latents)]
+        else:
+            res_units = [oobleck_virtual_kernel(
+                unit, 
+                "res_unit", 
+            ) for unit in res_units]
         combined = ConvLayer(
             in_features=res_units[0].weight.shape[1],
             out_features=res_units[0].weight.shape[1]
         ) # init as identity
         for unit in res_units:
-            combined *= unit
-        combined *= ConvLayer(module.conv1)
+            combined = unit @ combined
+        if fit_snakes:
+            snake1_new = SnakeLinearized(module.snake1)
+            snake1_new.solve(latents[3])
+            combined = snake1_new @ combined
+        combined = ConvLayer(module.conv1) @ combined
         return combined
     
     if module_type == "encoder":
         raise NotImplementedError("don't do this, virtual_kernel for \"encoder\" is not accelerated yet and will take forever on your potato cpu")
         combined = ConvLayer(module.conv1)
         for block in module.block:
-            combined *= virtual_kernel(block, "block")
+            combined *= oobleck_virtual_kernel(block, "block")
         combined *= ConvLayer(module.conv2)
         return combined
     raise ValueError(f'"{module_type}" is not a valid module type')
-        

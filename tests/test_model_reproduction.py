@@ -1,0 +1,58 @@
+import torch
+
+from filter_kernels.convolvers import load
+from filter_kernels.conv_layer import ConvLayer, SnakeLinearized, oobleck_virtual_kernel
+
+def test_conv_reproduction():
+    model = load("sao1_oobleck")
+    conv = model.encoder.block[0].res_unit1.conv1
+    x = torch.randn(1, 128, 40)
+    conv_hat = ConvLayer(conv)
+    return conv(x) - conv_hat(x)[:, :, 3:-3]
+
+
+def test_snake_reproduction():
+    model = load("sao1_oobleck")
+    snake = model.encoder.block[0].res_unit1.snake1
+    x = torch.randn(1, 128, 40)
+    snake_hat = SnakeLinearized(module=snake).original
+    print(snake(x).shape, snake_hat(x).shape, (snake(x) - snake_hat(x)).shape)
+    return snake(x) - snake_hat(x)
+
+def test_res_reproduction():
+    model = load("sao1_oobleck")
+    res = model.encoder.block[0].res_unit1
+    x = torch.randn(1, 128, 40)
+    res_hat = oobleck_virtual_kernel(res, "res_unit")
+    return res(x) - res_hat(x)[:, :, 3:-3]
+
+def test_block_reproduction():
+    model = load("sao1_oobleck")
+    block = model.encoder.block[0]
+    x = torch.randn(1, 128, 40)
+    block_hat = oobleck_virtual_kernel(block, "block")
+    return block(x) - block_hat(x)
+
+import matplotlib.pyplot as plt
+
+if __name__ == "__main__":
+    TESTS = [
+        test_conv_reproduction,
+        test_snake_reproduction,
+        test_res_reproduction,
+        test_block_reproduction
+    ]
+    for test in TESTS:
+        error = test().detach().squeeze(0)
+        fig, ax = plt.subplots()
+        ax.imshow(error)
+        ax.set_title(f"Error for {test.__name__}")
+
+        def _fmt(x):
+            return round(x.item(), 2)
+        
+        plt.text(x=0, y=15, s=f"""
+            median={_fmt(error.median())}
+            range=[{_fmt(error.max())}, {_fmt(error.min())}]
+        """)
+        plt.show()
