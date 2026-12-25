@@ -83,32 +83,34 @@ class ConvLayer():
         self.bias = self._shuffle(self.bias)
 
 class SnakeLinearized(nn.Module):
-    def __init__(self, features, module=None, alpha=None, beta=None):
+    def __init__(self, features=None, module=None, alpha=None, beta=None):
         super().__init__()
         self.features = features
         if module is not None:
             alpha = module.alpha if not module.logscale else torch.exp(module.alpha)
             beta = module.beta if not module.logscale else torch.exp(module.beta)
+            self.features = module.alpha.shape[1]
         self.register_buffer(
             "alpha", 
             torch.zeros((features,)) if alpha is None 
-            else alpha.detach().clone()
+            else alpha.unsqueeze(0).unsqueeze(-1).detach().clone()
         )
         self.register_buffer(
             "beta", 
             torch.zeros((features,)) if beta is None 
-            else beta.detach().clone()
+            else beta.unsqueeze(0).unsqueeze(-1).detach().clone()
         )
         # Initialize as identity
-        self.weight = torch.nn.Parameter(torch.ones(features))
-        self.bias = torch.nn.Parameter(torch.zeros(features))
+        self.weight = torch.nn.Parameter(torch.ones(self.features))
+        self.bias = torch.nn.Parameter(torch.zeros(self.features))
 
     def original(self, x):
         # x: [batch, channels, time]
         # self.alpha: [channels,]
         # self.beta: [channels,]
-        print(self.alpha.unsqueeze(-1).shape, x.shape)
-        return torch.sin(self.alpha.unsqueeze(-1) * x) ** 2 / self.beta.unsqueeze(-1)
+        alpha = self.alpha.unsqueeze(-1)
+        beta = self.beta.unsqueeze(-1)
+        return x + torch.sin(alpha * x) ** 2 / torch.abs(beta)
 
     def forward(self, x):
         # x: [batch, channels, time]

@@ -29,13 +29,12 @@ def test_comp_snake(x):
     latent_dataset = torch.randn((batch, features, 44100))
     snake.solve(latent_dataset)
 
-    #b = ConvLayer(
-    #    weight=torch.randn((4, 3, 7)),
-    #    bias=torch.randn((4,))
-    #)
-    # print("h:", (b @ snake).weight.shape)
+    b = ConvLayer(
+        weight=torch.randn((4, 3, 7)),
+        bias=torch.randn((4,))
+    )
 
-    return (snake @ a)(x) - snake.original(a(x))
+    return (b @ snake @ a)(x) - b(snake.original(a(x)))
 
 def test_add(x):
     a = ConvLayer(
