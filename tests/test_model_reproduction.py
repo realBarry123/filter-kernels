@@ -5,7 +5,7 @@ from filter_kernels.conv_layer import ConvLayer, SnakeLinearized, oobleck_virtua
 
 def test_conv_reproduction():
     model = load("sao1_oobleck")
-    conv = model.encoder.block[0].res_unit1.conv1
+    conv = model.encoder.block[0].res_unit2.conv1 # Conv1d(128, 128, kernel_size=(7,), stride=(1,), padding=(9,), dilation=(3,))
     x = torch.randn(1, 128, 40)
     conv_hat = ConvLayer(conv)
     print(conv.padding)

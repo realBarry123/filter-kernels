@@ -17,6 +17,17 @@ def pad_to(kernel, size):
     padding = (size - kernel.shape[-1]) // 2
     return nn.functional.pad(kernel, (padding, padding))
 
+def dilate_1d(kernel: torch.Tensor, rate: int):
+    if len(kernel.shape) != 3:
+        raise ValueError("dilate_1d() expects 3D tensor")
+    if rate < 1:
+        raise ValueError("rate must be strictly positive")
+    if rate == 1:
+        return kernel
+    kernel = torch.cat((kernel.unsqueeze(-1), torch.zeros(tuple(kernel.shape) + (rate-1,))), dim=-1) # (out, in, ker, zero)
+    kernel = rearrange(kernel, "out in ker zero -> out in (ker zero)")
+    return kernel[:, :, :-rate+1]
+
 class ConvLayer():
     """
     Notable properties: 
@@ -30,9 +41,10 @@ class ConvLayer():
             bias: torch.Tensor = None, 
             in_features: int = None, 
             out_features: int = None, 
-            padding: int | tuple = (0,)
+            padding: int | tuple = (0,),
+            dilation: int = 1,
         ):
-        self.weight = weight
+        self.weight = None if weight is None else dilate_1d(weight, dilation)
         self.bias = bias
         self.padding = (padding,) if isinstance(padding, int) else padding
         if in_features is not None and out_features is not None:
@@ -42,7 +54,14 @@ class ConvLayer():
             try: 
                 nn.utils.remove_weight_norm(module)
             except ValueError: pass
-            self.weight = module.weight.detach().clone().cpu()
+
+            dilation = module.dilation
+            if isinstance(dilation, tuple):
+                if len(dilation) != 1:
+                    raise ValueError("invalid dilation in module")
+                dilation = dilation[0]
+            self.weight = dilate_1d(module.weight.detach().clone().cpu(), dilation)
+
             if module.bias is not None:
                 self.bias = module.bias.detach().clone().cpu()
             else: 
@@ -56,7 +75,7 @@ class ConvLayer():
     def _combine_conv1d(w1, b1, w2, b2):
         """
         Element-wise (true) convolution.
-        Refer to https://stackoverflow.com/a/58357816/
+        Adapted from https://stackoverflow.com/a/58357816/
         """
         weight = nn.functional.conv1d(
             w1.permute(1, 0, 2), 
