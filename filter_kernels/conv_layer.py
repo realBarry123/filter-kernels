@@ -3,16 +3,34 @@ import torch
 from torch import nn
 from einops import rearrange
 
+def padd(pad1: int | tuple, pad2: int | tuple) -> tuple:
+    pad1 = (pad1, pad1) if isinstance(pad1, int) else pad1
+    pad2 = (pad2, pad2) if isinstance(pad2, int) else pad2
+    if len(pad1) == 1: pad1.append(pad1[0])
+    if len(pad2) == 1: pad1.append(pad2[0])
+    pad = (pad1[0] + pad2[0], pad1[1] + pad2[1])
+    if pad[0] == pad[1]:
+        return (pad[0],)
+    return pad
+
 class ConvLayer():
     """
     Notable properties: 
     - (B @ A)(x) := B(A(x))
     - Right-distributivity: (B + C) @ A = (B @ A) + (C @ A)
     """
-    def __init__(self, module: nn.Module=None, weight=None, bias=None, in_features=None, out_features=None, padding=0):
+    def __init__(
+            self, 
+            module: nn.Module = None, 
+            weight: torch.Tensor = None, 
+            bias: torch.Tensor = None, 
+            in_features: int = None, 
+            out_features: int = None, 
+            padding: int | tuple = (0,)
+        ):
         self.weight = weight
         self.bias = bias
-        self.padding = padding
+        self.padding = (padding,) if isinstance(padding, int) else padding
         if in_features is not None and out_features is not None:
             self.weight = torch.ones((out_features, in_features, 1))
             self.bias = torch.zeros((out_features,))
@@ -52,7 +70,7 @@ class ConvLayer():
                 other.weight, other.bias, 
                 self.weight, self.bias
             )
-            return ConvLayer(weight=weight, bias=bias, padding=self.padding + other.padding)
+            return ConvLayer(weight=weight, bias=bias, padding=padd(self.padding, other.padding))
         if isinstance(other, SnakeLinearized):
             print(self.weight.shape)
             other_weight = torch.diag(other.weight.detach().squeeze(-1).squeeze(0)).unsqueeze(-1)
@@ -67,7 +85,8 @@ class ConvLayer():
     def __add__(self, other: ConvLayer):
         return ConvLayer(
             weight = self.weight + other.weight,
-            bias = self.bias + other.bias
+            bias = self.bias + other.bias, 
+            padding = self.padding
         )
     
     def __str__(self):

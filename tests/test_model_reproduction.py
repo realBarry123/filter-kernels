@@ -10,7 +10,7 @@ def test_conv_reproduction():
     conv_hat = ConvLayer(conv)
     print(conv.padding)
     print(conv_hat.padding)
-    return conv(x) - conv_hat(x)#[:, :, 3:-3]
+    return conv(x) - conv_hat(x)
 
 
 def test_snake_reproduction():
@@ -26,7 +26,7 @@ def test_res_reproduction():
     res = model.encoder.block[0].res_unit1
     x = torch.randn(1, 128, 40)
     res_hat = oobleck_virtual_kernel(res, "res_unit")
-    return res(x) - res_hat(x)#[:, :, 3:-3]
+    return res(x) - res_hat(x)
 
 def test_block_reproduction():
     model = load("sao1_oobleck")
