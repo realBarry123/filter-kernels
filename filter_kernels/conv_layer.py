@@ -9,9 +9,10 @@ class ConvLayer():
     - (B @ A)(x) := B(A(x))
     - Right-distributivity: (B + C) @ A = (B @ A) + (C @ A)
     """
-    def __init__(self, module: nn.Module=None, weight=None, bias=None, in_features=None, out_features=None):
-        self.weight = None
-        self.bias = None
+    def __init__(self, module: nn.Module=None, weight=None, bias=None, in_features=None, out_features=None, padding=0):
+        self.weight = weight
+        self.bias = bias
+        self.padding = padding
         if in_features is not None and out_features is not None:
             self.weight = torch.ones((out_features, in_features, 1))
             self.bias = torch.zeros((out_features,))
@@ -24,13 +25,10 @@ class ConvLayer():
                 self.bias = module.bias.detach().clone().cpu()
             else: 
                 self.bias = torch.zeros((module.out_channels,))
-        if weight is not None:
-            self.weight = weight
-        if bias is not None:
-            self.bias = bias
+            self.padding = module.padding
     
     def __call__(self, x: torch.Tensor):
-        return nn.functional.conv1d(x, self.weight, self.bias, padding=self.weight.shape[-1] - 1)
+        return nn.functional.conv1d(x, self.weight, self.bias, padding=self.padding)
 
     @staticmethod
     def _combine_conv1d(w1, b1, w2, b2):
@@ -54,6 +52,7 @@ class ConvLayer():
                 other.weight, other.bias, 
                 self.weight, self.bias
             )
+            return ConvLayer(weight=weight, bias=bias, padding=self.padding + other.padding)
         if isinstance(other, SnakeLinearized):
             print(self.weight.shape)
             other_weight = torch.diag(other.weight.detach().squeeze(-1).squeeze(0)).unsqueeze(-1)
@@ -62,7 +61,8 @@ class ConvLayer():
                 other_weight, other.bias.detach(),
                 self.weight, self.bias
             )
-        return ConvLayer(weight=weight, bias=bias)
+            return ConvLayer(weight=weight, bias=bias, padding=self.padding)
+        raise ValueError("unsupported operand type")
 
     def __add__(self, other: ConvLayer):
         return ConvLayer(
@@ -142,7 +142,7 @@ class SnakeLinearized(nn.Module):
             other.weight, other.bias,
             self_weight, self.bias.detach()
         )
-        return ConvLayer(weight=weight, bias=bias)
+        return ConvLayer(weight=weight, bias=bias, padding=other.padding)
 
 def oobleck_virtual_kernel(module: nn.Module, module_type: str, fit_snakes: bool = False, prev_latent: torch.Tensor = None) -> ConvLayer:
     # prev_latent: [batch, channels, time]

@@ -34,7 +34,7 @@ def test_comp_snake(x):
         bias=torch.randn((4,))
     )
 
-    return (b @ snake @ a)(x) - b(snake.original(a(x)))
+    return (b @ snake @ a)(x) - b(snake(a(x)))
 
 def test_add(x):
     a = ConvLayer(
