@@ -25,7 +25,7 @@ def test_res_reproduction():
     model = load("sao1_oobleck")
     res = model.encoder.block[0].res_unit1
     x = torch.randn(1, 128, 40)
-    res_hat = oobleck_virtual_kernel(res, "res_unit")
+    res_hat = oobleck_virtual_kernel(res, "res_unit", prev_latent=x)
     return res(x) - res_hat(x)
 
 def test_block_reproduction():

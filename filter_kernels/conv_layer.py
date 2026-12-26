@@ -13,6 +13,10 @@ def padd(pad1: int | tuple, pad2: int | tuple) -> tuple:
         return (pad[0],)
     return pad
 
+def pad_to(kernel, size):
+    padding = (size - kernel.shape[-1]) // 2
+    return nn.functional.pad(kernel, (padding, padding))
+
 class ConvLayer():
     """
     Notable properties: 
@@ -83,10 +87,13 @@ class ConvLayer():
         raise ValueError("unsupported operand type")
 
     def __add__(self, other: ConvLayer):
+        kernel_size = max(self.weight.shape[-1], other.weight.shape[-1])
+        self_weight = pad_to(self.weight, kernel_size)
+        other_weight = pad_to(other.weight, kernel_size)
         return ConvLayer(
-            weight = self.weight + other.weight,
+            weight = self_weight + other_weight,
             bias = self.bias + other.bias, 
-            padding = self.padding
+            padding = max(self.padding, other.padding)
         )
     
     def __str__(self):
