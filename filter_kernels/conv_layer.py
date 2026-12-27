@@ -86,7 +86,7 @@ class ConvLayer():
         )
     
     def __call__(self, x: torch.Tensor):
-        return nn.functional.conv1d(x, self.weight, self.bias, padding=self.padding)
+        return nn.functional.conv1d(x, self.weight, self.bias, padding=self.padding, stride=self.stride)
 
     @staticmethod
     def _combine_conv1d(w1, b1, w2, b2):
@@ -117,9 +117,7 @@ class ConvLayer():
                 stride=self.stride * other.stride
             )
         if isinstance(other, SnakeLinearized):
-            print(self.weight.shape)
             other_weight = torch.diag(other.weight.detach().squeeze(-1).squeeze(0)).unsqueeze(-1)
-            print(other_weight.shape)
             weight, bias = self._combine_conv1d(
                 other_weight, other.bias.detach(),
                 self.weight, self.bias
@@ -202,17 +200,12 @@ class SnakeLinearized(nn.Module):
         b = ym - w * xm
         w = w.squeeze(0).squeeze(-1)
         b = b.squeeze(0).squeeze(-1)
-        print("w:", w.shape)
-        print("b:", b.shape)
         with torch.no_grad():
             self.weight.copy_(w)
             self.bias.copy_(b)
 
     def __matmul__(self, other: ConvLayer):
         self_weight = torch.diag(self.weight.detach()).unsqueeze(-1)
-        print("w2:", self_weight.shape)
-        print("b2:", self.bias.shape)
-        print("b1:", other.bias.shape)
         weight, bias = other._combine_conv1d(
             other.weight, other.bias,
             self_weight, self.bias.detach()
@@ -224,7 +217,7 @@ def oobleck_virtual_kernel(module: nn.Module, module_type: str, fit_snakes: bool
     if module_type == "res_unit":
         residual_stream = ConvLayer.identity(
             features=module.conv1.weight.shape[1],
-        ) # identity kernel skip connection
+        )
         if fit_snakes:
             snake1_new = SnakeLinearized.from_module(module.snake1)
             snake1_new.solve(prev_latent)
@@ -250,16 +243,14 @@ def oobleck_virtual_kernel(module: nn.Module, module_type: str, fit_snakes: bool
             ) for unit in res_units]
         combined = ConvLayer.identity(
             features=res_units[0].weight.shape[1],
-        ) # init as identity
+        )
         for unit in res_units:
             combined = unit @ combined
         if fit_snakes:
             snake1_new = SnakeLinearized.from_module(module.snake1)
             snake1_new.solve(latents[3])
             combined = snake1_new @ combined
-        print(combined.weight.shape, combined.padding, combined.stride)
         combined = ConvLayer.from_module(module.conv1) @ combined
-        print(combined.weight.shape, combined.padding, combined.stride)
         return combined
     
     if module_type == "encoder":

@@ -23,7 +23,6 @@ def test_snake_reproduction():
     snake = model.encoder.block[0].res_unit1.snake1
     x = torch.randn(1, 128, 40)
     snake_hat = SnakeLinearized.from_module(snake).original
-    print(snake(x).shape, snake_hat(x).shape, (snake(x) - snake_hat(x)).shape)
     return snake(x) - snake_hat(x)
 
 def test_res_reproduction():
