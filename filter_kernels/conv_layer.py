@@ -36,37 +36,54 @@ class ConvLayer():
     """
     def __init__(
             self, 
-            module: nn.Module = None, 
             weight: torch.Tensor = None, 
             bias: torch.Tensor = None, 
-            in_features: int = None, 
-            out_features: int = None, 
             padding: int | tuple = (0,),
             dilation: int = 1,
+            stride: int = 1
         ):
-        self.weight = None if weight is None else dilate_1d(weight, dilation)
+        self.weight = dilate_1d(weight, dilation)
         self.bias = bias
         self.padding = (padding,) if isinstance(padding, int) else padding
-        if in_features is not None and out_features is not None:
-            self.weight = torch.ones((out_features, in_features, 1))
-            self.bias = torch.zeros((out_features,))
-        if module is not None:
-            try: 
-                nn.utils.remove_weight_norm(module)
-            except ValueError: pass
+        self.stride = stride
 
-            dilation = module.dilation
-            if isinstance(dilation, tuple):
-                if len(dilation) != 1:
-                    raise ValueError("invalid dilation in module")
-                dilation = dilation[0]
-            self.weight = dilate_1d(module.weight.detach().clone().cpu(), dilation)
+    @staticmethod
+    def identity(features: int):
+        return ConvLayer(torch.eye(features).unsqueeze(-1), torch.zeros(features))
 
-            if module.bias is not None:
-                self.bias = module.bias.detach().clone().cpu()
-            else: 
-                self.bias = torch.zeros((module.out_channels,))
-            self.padding = module.padding
+    @staticmethod
+    def from_module(module: nn.Module):
+        try: 
+            nn.utils.remove_weight_norm(module)
+        except ValueError: pass
+
+        dilation = module.dilation
+        if isinstance(dilation, tuple):
+            if len(dilation) != 1:
+                raise ValueError("invalid dilation in module")
+            dilation = dilation[0]
+        weight = module.weight.detach().clone().cpu()
+
+        stride = module.stride
+        if isinstance(stride, tuple):
+            if len(stride) != 1:
+                raise ValueError("invalid stride in module")
+            stride = stride[0]
+
+        if module.bias is not None:
+            bias = module.bias.detach().clone().cpu()
+        else: 
+            bias = torch.zeros((module.out_channels,))
+
+        padding = module.padding
+
+        return ConvLayer(
+            weight=weight,
+            bias=bias,
+            padding=padding,
+            dilation=dilation,
+            stride=stride
+        )
     
     def __call__(self, x: torch.Tensor):
         return nn.functional.conv1d(x, self.weight, self.bias, padding=self.padding)
@@ -91,9 +108,14 @@ class ConvLayer():
                 raise ValueError(f"shape mismatch: cannot compose convolutions of shape {self.weight.shape} and {other.weight.shape}")
             weight, bias = self._combine_conv1d(
                 other.weight, other.bias, 
-                self.weight, self.bias
+                dilate_1d(self.weight, other.stride), self.bias
             )
-            return ConvLayer(weight=weight, bias=bias, padding=padd(self.padding, other.padding))
+            return ConvLayer(
+                weight=weight, 
+                bias=bias, 
+                padding=padd(self.padding[0] * other.stride, other.padding), 
+                stride=self.stride * other.stride
+            )
         if isinstance(other, SnakeLinearized):
             print(self.weight.shape)
             other_weight = torch.diag(other.weight.detach().squeeze(-1).squeeze(0)).unsqueeze(-1)
@@ -102,7 +124,12 @@ class ConvLayer():
                 other_weight, other.bias.detach(),
                 self.weight, self.bias
             )
-            return ConvLayer(weight=weight, bias=bias, padding=self.padding)
+            return ConvLayer(
+                weight=weight, 
+                bias=bias, 
+                padding=self.padding, 
+                stride=self.stride
+            )
         raise ValueError("unsupported operand type")
 
     def __add__(self, other: ConvLayer):
@@ -112,7 +139,8 @@ class ConvLayer():
         return ConvLayer(
             weight = self_weight + other_weight,
             bias = self.bias + other.bias, 
-            padding = max(self.padding, other.padding)
+            padding = max(self.padding[0], other.padding[0]),
+            stride=self.stride
         )
     
     def __str__(self):
@@ -128,13 +156,9 @@ class ConvLayer():
         self.bias = self._shuffle(self.bias)
 
 class SnakeLinearized(nn.Module):
-    def __init__(self, features=None, module=None, alpha=None, beta=None):
+    def __init__(self, features=None, alpha=None, beta=None):
         super().__init__()
         self.features = features
-        if module is not None:
-            alpha = module.alpha if not module.logscale else torch.exp(module.alpha)
-            beta = module.beta if not module.logscale else torch.exp(module.beta)
-            self.features = module.alpha.shape[1]
         self.register_buffer(
             "alpha", 
             torch.zeros((features,)) if alpha is None 
@@ -148,6 +172,12 @@ class SnakeLinearized(nn.Module):
         # Initialize as identity
         self.weight = torch.nn.Parameter(torch.ones(self.features))
         self.bias = torch.nn.Parameter(torch.zeros(self.features))
+
+    def from_module(module: nn.Module):
+        alpha = module.alpha if not module.logscale else torch.exp(module.alpha)
+        beta = module.beta if not module.logscale else torch.exp(module.beta)
+        features = module.alpha.shape[1]
+        return SnakeLinearized(features, alpha, beta)
 
     def original(self, x):
         # x: [batch, channels, time]
@@ -179,7 +209,7 @@ class SnakeLinearized(nn.Module):
             self.bias.copy_(b)
 
     def __matmul__(self, other: ConvLayer):
-        self_weight = torch.diag(self.weight.detach().squeeze(-1).squeeze(0)).unsqueeze(-1)
+        self_weight = torch.diag(self.weight.detach()).unsqueeze(-1)
         print("w2:", self_weight.shape)
         print("b2:", self.bias.shape)
         print("b1:", other.bias.shape)
@@ -192,18 +222,17 @@ class SnakeLinearized(nn.Module):
 def oobleck_virtual_kernel(module: nn.Module, module_type: str, fit_snakes: bool = False, prev_latent: torch.Tensor = None) -> ConvLayer:
     # prev_latent: [batch, channels, time]
     if module_type == "res_unit":
-        residual_stream = ConvLayer(
-            in_features=module.conv1.weight.shape[1],
-            out_features=module.conv2.weight.shape[0]
+        residual_stream = ConvLayer.identity(
+            features=module.conv1.weight.shape[1],
         ) # identity kernel skip connection
         if fit_snakes:
-            snake1_new = SnakeLinearized(module.snake1)
+            snake1_new = SnakeLinearized.from_module(module.snake1)
             snake1_new.solve(prev_latent)
-        return residual_stream + ConvLayer(module.conv2) @ ConvLayer(module.conv1)
+        return residual_stream + ConvLayer.from_module(module.conv2) @ ConvLayer.from_module(module.conv1)
     
     if module_type == "block":
         res_units = (module.res_unit1, module.res_unit2, module.res_unit3)
-        latents = (prev_latent,)
+        latents = [prev_latent,]
         if fit_snakes:
             latents.append(module.res_unit1(latents[0]))
             latents.append(module.res_unit2(latents[1]))
@@ -213,30 +242,31 @@ def oobleck_virtual_kernel(module: nn.Module, module_type: str, fit_snakes: bool
                 "res_unit", 
                 fit_snakes=True,
                 prev_latent=prev_latent
-            ) for unit, prev_latent in zip(res_units, latents)]
+            ) for unit, prev_lat in zip(res_units, latents)]
         else:
             res_units = [oobleck_virtual_kernel(
                 unit, 
                 "res_unit", 
             ) for unit in res_units]
-        combined = ConvLayer(
-            in_features=res_units[0].weight.shape[1],
-            out_features=res_units[0].weight.shape[1]
+        combined = ConvLayer.identity(
+            features=res_units[0].weight.shape[1],
         ) # init as identity
         for unit in res_units:
             combined = unit @ combined
         if fit_snakes:
-            snake1_new = SnakeLinearized(module.snake1)
+            snake1_new = SnakeLinearized.from_module(module.snake1)
             snake1_new.solve(latents[3])
             combined = snake1_new @ combined
-        combined = ConvLayer(module.conv1) @ combined
+        print(combined.weight.shape, combined.padding, combined.stride)
+        combined = ConvLayer.from_module(module.conv1) @ combined
+        print(combined.weight.shape, combined.padding, combined.stride)
         return combined
     
     if module_type == "encoder":
         raise NotImplementedError("don't do this, virtual_kernel for \"encoder\" is not accelerated yet and will take forever on your potato cpu")
-        combined = ConvLayer(module.conv1)
+        combined = ConvLayer.from_module(module.conv1)
         for block in module.block:
             combined *= oobleck_virtual_kernel(block, "block")
-        combined *= ConvLayer(module.conv2)
+        combined *= ConvLayer.from_module(module.conv2)
         return combined
     raise ValueError(f'"{module_type}" is not a valid module type')

@@ -7,23 +7,28 @@ def test_conv_reproduction():
     model = load("sao1_oobleck")
     conv = model.encoder.block[0].res_unit2.conv1 # Conv1d(128, 128, kernel_size=(7,), stride=(1,), padding=(9,), dilation=(3,))
     x = torch.randn(1, 128, 40)
-    conv_hat = ConvLayer(conv)
-    print(conv.padding)
-    print(conv_hat.padding)
+    conv_hat = ConvLayer.from_module(conv)
     return conv(x) - conv_hat(x)
 
+def test_conv_composition():
+    model = load("sao1_oobleck")
+    conv1 = model.encoder.block[0].res_unit2.conv1 # Conv1d(128, 128, kernel_size=(7,), stride=(1,), padding=(9,), dilation=(3,))
+    conv2 = model.encoder.block[0].res_unit2.conv2
+    x = torch.randn(1, 128, 40)
+    conv_hat = ConvLayer.from_module(conv2) @ ConvLayer.from_module(conv1)
+    return conv2(conv1(x)) - conv_hat(x)
 
 def test_snake_reproduction():
     model = load("sao1_oobleck")
     snake = model.encoder.block[0].res_unit1.snake1
     x = torch.randn(1, 128, 40)
-    snake_hat = SnakeLinearized(module=snake).original
+    snake_hat = SnakeLinearized.from_module(snake).original
     print(snake(x).shape, snake_hat(x).shape, (snake(x) - snake_hat(x)).shape)
     return snake(x) - snake_hat(x)
 
 def test_res_reproduction():
     model = load("sao1_oobleck")
-    res = model.encoder.block[0].res_unit1
+    res = model.encoder.block[1].res_unit2
     x = torch.randn(1, 128, 40)
     res_hat = oobleck_virtual_kernel(res, "res_unit", prev_latent=x)
     return res(x) - res_hat(x)
@@ -40,6 +45,7 @@ import matplotlib.pyplot as plt
 if __name__ == "__main__":
     TESTS = [
         test_conv_reproduction,
+        test_conv_composition,
         test_snake_reproduction,
         test_res_reproduction,
         test_block_reproduction
