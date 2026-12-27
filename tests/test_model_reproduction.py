@@ -1,4 +1,5 @@
 import torch
+import numpy
 
 from filter_kernels.convolvers import load
 from filter_kernels.conv_layer import ConvLayer, SnakeLinearized, oobleck_virtual_kernel
@@ -8,7 +9,7 @@ def test_conv_reproduction():
     conv = model.encoder.block[0].res_unit2.conv1 # Conv1d(128, 128, kernel_size=(7,), stride=(1,), padding=(9,), dilation=(3,))
     x = torch.randn(1, 128, 40)
     conv_hat = ConvLayer.from_module(conv)
-    return conv(x) - conv_hat(x)
+    return conv(x), conv_hat(x)
 
 def test_conv_composition():
     model = load("sao1_oobleck")
@@ -16,28 +17,28 @@ def test_conv_composition():
     conv2 = model.encoder.block[0].res_unit2.conv2
     x = torch.randn(1, 128, 40)
     conv_hat = ConvLayer.from_module(conv2) @ ConvLayer.from_module(conv1)
-    return conv2(conv1(x)) - conv_hat(x)
+    return conv2(conv1(x)), conv_hat(x)
 
 def test_snake_reproduction():
     model = load("sao1_oobleck")
     snake = model.encoder.block[0].res_unit1.snake1
     x = torch.randn(1, 128, 40)
     snake_hat = SnakeLinearized.from_module(snake).original
-    return snake(x) - snake_hat(x)
+    return snake(x), snake_hat(x)
 
 def test_res_reproduction():
     model = load("sao1_oobleck")
     res = model.encoder.block[1].res_unit2
     x = torch.randn(1, 128, 40)
     res_hat = oobleck_virtual_kernel(res, "res_unit", prev_latent=x)
-    return res(x) - res_hat(x)
+    return res(x), res_hat(x)
 
 def test_block_reproduction():
     model = load("sao1_oobleck")
     block = model.encoder.block[0]
     x = torch.randn(1, 128, 40)
-    block_hat = oobleck_virtual_kernel(block, "block")
-    return block(x) - block_hat(x)
+    block_hat = oobleck_virtual_kernel(block, "block", prev_latent=x)
+    return block(x), block_hat(x)
 
 import matplotlib.pyplot as plt
 
@@ -50,16 +51,24 @@ if __name__ == "__main__":
         test_block_reproduction
     ]
     for test in TESTS:
-        error = test().detach().squeeze(0)
-        fig, ax = plt.subplots()
-        ax.imshow(error)
-        ax.set_title(f"Error for {test.__name__}")
+        truth, predicted = test()
+        truth = truth.detach().squeeze(0)
+        predicted = predicted.detach().squeeze(0)
+        error = truth - predicted
+        fig, (ax1, ax2, ax3) = plt.subplots(ncols=3)
+        ax1.imshow(error)
+        ax1.set_title(f"Error for {test.__name__}")
 
         def _fmt(x):
             return round(x.item(), 2)
         
-        plt.text(x=0, y=15, s=f"""
+        ax1.text(x=0, y=15, s=f"""
             median={_fmt(error.median())}
             range=[{_fmt(error.max())}, {_fmt(error.min())}]
+            meanabs={_fmt(error.abs().mean())}
         """)
+        bins = numpy.arange(-6, 6, step=0.2)
+        ax2.hist(error.flatten(), bins=bins)
+        ax3.hist(predicted.flatten(), bins=bins)
+        ax3.hist(truth.flatten(), bins=bins)
         plt.show()
