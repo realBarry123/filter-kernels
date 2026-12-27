@@ -147,7 +147,7 @@ class ConvLayer():
     @staticmethod
     def _shuffle(x: torch.Tensor) -> torch.Tensor:
         rand_ids = torch.randperm(x.nelement())
-        return x.view(-1)[rand_ids].view(x.shape)
+        return x.reshape(-1)[rand_ids].reshape(x.shape)
     
     def shuffle(self):
         self.weight = self._shuffle(self.weight)
