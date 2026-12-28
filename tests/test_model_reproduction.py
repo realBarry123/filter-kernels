@@ -2,7 +2,7 @@ import torch
 import numpy
 
 from filter_kernels.convolvers import load
-from filter_kernels.conv_layer import ConvLayer, SnakeLinearized, oobleck_virtual_kernel
+from filter_kernels.conv_layer import ConvLayer, SnakeLinear, oobleck_virtual_kernel
 
 def test_conv_reproduction():
     model = load("sao1_oobleck")
@@ -23,7 +23,7 @@ def test_snake_reproduction():
     model = load("sao1_oobleck")
     snake = model.encoder.block[0].res_unit1.snake1
     x = torch.randn(1, 128, 40)
-    snake_hat = SnakeLinearized.from_module(snake).original
+    snake_hat = SnakeLinear.from_module(snake).original
     return snake(x), snake_hat(x)
 
 def test_res_reproduction():

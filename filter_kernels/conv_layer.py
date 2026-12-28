@@ -102,7 +102,7 @@ class ConvLayer():
         bias = w2.sum(-1) @ b1 + b2
         return weight, bias
 
-    def __matmul__(self, other: ConvLayer | SnakeLinearized):
+    def __matmul__(self, other: ConvLayer | LinearActivation):
         if isinstance(other, ConvLayer):
             if self.weight.shape[1] != other.weight.shape[0]:
                 raise ValueError(f"shape mismatch: cannot compose convolutions of shape {self.weight.shape} and {other.weight.shape}")
@@ -116,7 +116,7 @@ class ConvLayer():
                 padding=padd(self.padding[0] * other.stride, other.padding), 
                 stride=self.stride * other.stride
             )
-        if isinstance(other, SnakeLinearized):
+        if isinstance(other, LinearActivation):
             other_weight = torch.diag(other.weight.detach().squeeze(-1).squeeze(0)).unsqueeze(-1)
             weight, bias = self._combine_conv1d(
                 other_weight, other.bias.detach(),
@@ -153,44 +153,23 @@ class ConvLayer():
         self.weight = self._shuffle(self.weight)
         self.bias = self._shuffle(self.bias)
 
-class SnakeLinearized(nn.Module):
-    def __init__(self, features=None, alpha=None, beta=None):
+
+class LinearActivation(nn.Module):
+    def __init__(self, features: int):
         super().__init__()
         self.features = features
-        self.register_buffer(
-            "alpha", 
-            torch.zeros((features,)) if alpha is None 
-            else alpha.squeeze(0).squeeze(-1).detach().clone()
-        )
-        self.register_buffer(
-            "beta", 
-            torch.zeros((features,)) if beta is None 
-            else beta.squeeze(0).squeeze(-1).detach().clone()
-        )
-        # Initialize as identity
         self.weight = torch.nn.Parameter(torch.ones(self.features))
         self.bias = torch.nn.Parameter(torch.zeros(self.features))
 
-    def from_module(module: nn.Module):
-        alpha = module.alpha if not module.logscale else torch.exp(module.alpha)
-        beta = module.beta if not module.logscale else torch.exp(module.beta)
-        features = module.alpha.shape[1]
-        return SnakeLinearized(features, alpha, beta)
-
     def original(self, x):
-        # x: [batch, channels, time]
-        # self.alpha: [channels,]
-        # self.beta: [channels,]
-        alpha = self.alpha.unsqueeze(-1)
-        beta = self.beta.unsqueeze(-1)
-        return x + torch.sin(alpha * x) ** 2 / torch.abs(beta)
+        raise NotImplementedError()
 
     def forward(self, x):
         # x: [batch, channels, time]
         # self.weight: [channels,]
         # self.bias: [channels,]
         return x * self.weight.unsqueeze(-1) + self.bias.unsqueeze(-1)
-
+    
     def solve(self, x, y=None):
         # x: [batch, channels, time]
         if y is None: y = self.original(x)
@@ -212,6 +191,48 @@ class SnakeLinearized(nn.Module):
         )
         return ConvLayer(weight=weight, bias=bias, padding=other.padding)
 
+
+class SnakeLinear(LinearActivation):
+    def __init__(self, features: int, alpha: torch.Tensor = None, beta: torch.Tensor =None):
+        super().__init__(features)
+        self.register_buffer(
+            "alpha", 
+            torch.zeros((features,)) if alpha is None 
+            else alpha.squeeze(0).squeeze(-1).detach().clone()
+        )
+        self.register_buffer(
+            "beta", 
+            torch.zeros((features,)) if beta is None 
+            else beta.squeeze(0).squeeze(-1).detach().clone()
+        )
+
+    @staticmethod
+    def from_module(module: nn.Module):
+        alpha = module.alpha if not module.logscale else torch.exp(module.alpha)
+        beta = module.beta if not module.logscale else torch.exp(module.beta)
+        features = module.alpha.shape[1]
+        return SnakeLinear(features, alpha, beta)
+
+    def original(self, x):
+        # x: [batch, channels, time]
+        # self.alpha: [channels,]
+        # self.beta: [channels,]
+        alpha = self.alpha.unsqueeze(-1)
+        beta = self.beta.unsqueeze(-1)
+        return x + torch.sin(alpha * x) ** 2 / torch.abs(beta)
+    
+
+class GELULinear(LinearActivation):
+    def __init__(self, features: int):
+        super().__init__(features)
+        self.weight = torch.nn.Parameter(torch.ones(self.features))
+        self.bias = torch.nn.Parameter(torch.zeros(self.features))
+        self.gelu = nn.GELU()
+
+    def original(self, x):
+        return self.gelu(x)
+
+
 def oobleck_virtual_kernel(module: nn.Module, module_type: str, prev_latent: torch.Tensor = None) -> ConvLayer:
     # prev_latent: [batch, channels, time]
     if module_type == "res_unit":
@@ -219,7 +240,7 @@ def oobleck_virtual_kernel(module: nn.Module, module_type: str, prev_latent: tor
             features=module.conv1.weight.shape[1],
         )
         if prev_latent is not None:
-            snake1_new = SnakeLinearized.from_module(module.snake1)
+            snake1_new = SnakeLinear.from_module(module.snake1)
             snake1_new.solve(prev_latent)
         return residual_stream + ConvLayer.from_module(module.conv2) @ ConvLayer.from_module(module.conv1)
     
@@ -246,7 +267,7 @@ def oobleck_virtual_kernel(module: nn.Module, module_type: str, prev_latent: tor
         for unit in res_units:
             combined = unit @ combined
         if prev_latent is not None:
-            snake1_new = SnakeLinearized.from_module(module.snake1)
+            snake1_new = SnakeLinear.from_module(module.snake1)
             snake1_new.solve(latents[3])
             combined = snake1_new @ combined
         combined = ConvLayer.from_module(module.conv1) @ combined

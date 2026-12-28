@@ -1,7 +1,7 @@
 import torch
 import math
 import matplotlib.pyplot as plt
-from filter_kernels.conv_layer import ConvLayer, SnakeLinearized
+from filter_kernels.conv_layer import ConvLayer, SnakeLinear
 
 def test_comp(x):
     a = ConvLayer(
@@ -25,7 +25,7 @@ def test_comp_snake(x):
     batch = 16
     alpha = torch.randn((features,))
     beta = torch.randn((features,))
-    snake = SnakeLinearized(features, alpha=alpha, beta=beta)
+    snake = SnakeLinear(features, alpha=alpha, beta=beta)
     latent_dataset = torch.randn((batch, features, 44100))
     snake.solve(latent_dataset)
 
