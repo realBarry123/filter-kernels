@@ -189,7 +189,7 @@ class LinearActivation(nn.Module):
             other.weight, other.bias,
             self_weight, self.bias.detach()
         )
-        return ConvLayer(weight=weight, bias=bias, padding=other.padding)
+        return ConvLayer(weight=weight, bias=bias, padding=other.padding, stride=other.stride)
 
 
 class SnakeLinear(LinearActivation):
