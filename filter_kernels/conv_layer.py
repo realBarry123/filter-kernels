@@ -173,9 +173,16 @@ class LinearActivation(nn.Module):
     def solve(self, x, y=None):
         # x: [batch, channels, time]
         if y is None: y = self.original(x)
+        if x.shape[0] * x.shape[2] == 1:
+            warnings.warn("x has 1 sample so STD doesn't exist (not good, try to get more data?); assuming bias=0")
+            with torch.no_grad():
+                self.bias.copy_(torch.zeros(self.features))
+                self.weight.copy_((y / x).squeeze(0, 2))
+            return
         xm = x.mean(dim=(0, 2), keepdim=True)
         ym = y.mean(dim=(0, 2), keepdim=True)
-        w = ((x - xm) * (y - ym)).sum((0, 2), keepdim=True) / ((x - xm) ** 2).sum((0, 2), keepdim=True)
+        EPS = 1e-5
+        w = ((x - xm) * (y - ym)).sum((0, 2), keepdim=True) / (((x - xm) ** 2).sum((0, 2), keepdim=True) + EPS)
         b = ym - w * xm
         w = w.squeeze(0).squeeze(-1)
         b = b.squeeze(0).squeeze(-1)
