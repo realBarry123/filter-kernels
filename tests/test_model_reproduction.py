@@ -2,7 +2,7 @@ import torch
 import numpy
 
 from filter_kernels.convolvers import load
-from filter_kernels.conv_layer import ConvLayer, SnakeLinear, oobleck_virtual_kernel
+from filter_kernels.conv_layer import ConvLayer, SnakeLinear, oobleck_virtual_kernel, wav2vec2_virtual_kernel
 
 def test_conv_reproduction():
     model = load("sao1_oobleck")
@@ -40,6 +40,16 @@ def test_block_reproduction():
     block_hat = oobleck_virtual_kernel(block, "block", prev_latent=x)
     return block(x), block_hat(x)
 
+def test_wav2vec2_reproduction():
+    conv_layers = load("wav2vec2").feature_extractor.conv_layers
+    x = torch.randn(1, 1, 400) # this T should be (much) greater than 59
+    TO_LAYER = 2
+    linearized = wav2vec2_virtual_kernel(conv_layers, to_layer=TO_LAYER, prev_latent=x)
+    y = x.clone()
+    for i in range(0, TO_LAYER+1):
+        y = conv_layers[i](y)
+    return y, linearized(x)
+
 import matplotlib.pyplot as plt
 
 if __name__ == "__main__":
@@ -48,7 +58,8 @@ if __name__ == "__main__":
         test_conv_composition,
         test_snake_reproduction,
         test_res_reproduction,
-        test_block_reproduction
+        test_block_reproduction,
+        test_wav2vec2_reproduction,
     ]
     for test in TESTS:
         truth, predicted = test()

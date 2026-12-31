@@ -2,6 +2,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 from einops import rearrange
+import warnings
 
 def padd(pad1: int | tuple, pad2: int | tuple) -> tuple:
     pad1 = (pad1, pad1) if isinstance(pad1, int) else pad1
@@ -102,23 +103,26 @@ class ConvLayer():
         bias = w2.sum(-1) @ b1 + b2
         return weight, bias
 
-    def __matmul__(self, other: ConvLayer | LinearActivation):
-        if isinstance(other, ConvLayer):
+    def __matmul__(self, other: ConvLayer | LayerNormLinear | LinearActivation):
+        if isinstance(other, ConvLayer) or isinstance(other, LayerNormLinear):
             if self.weight.shape[1] != other.weight.shape[0]:
                 raise ValueError(f"shape mismatch: cannot compose convolutions of shape {self.weight.shape} and {other.weight.shape}")
-            weight, bias = self._combine_conv1d(
+            weight, bias = ConvLayer._combine_conv1d(
                 other.weight, other.bias, 
                 dilate_1d(self.weight, other.stride), self.bias
             )
-            return ConvLayer(
-                weight=weight, 
-                bias=bias, 
-                padding=padd(self.padding[0] * other.stride, other.padding), 
-                stride=self.stride * other.stride
-            )
+            if isinstance(other, ConvLayer):
+                return ConvLayer(
+                    weight=weight, 
+                    bias=bias, 
+                    padding=padd(self.padding[0] * other.stride, other.padding), 
+                    stride=self.stride * other.stride
+                )
+            else: 
+                return ConvLayer(weight=weight, bias=bias)
         if isinstance(other, LinearActivation):
             other_weight = torch.diag(other.weight.detach().squeeze(-1).squeeze(0)).unsqueeze(-1)
-            weight, bias = self._combine_conv1d(
+            weight, bias = ConvLayer._combine_conv1d(
                 other_weight, other.bias.detach(),
                 self.weight, self.bias
             )
@@ -190,13 +194,16 @@ class LinearActivation(nn.Module):
             self.weight.copy_(w)
             self.bias.copy_(b)
 
-    def __matmul__(self, other: ConvLayer):
+    def __matmul__(self, other: ConvLayer | LayerNormLinear):
         self_weight = torch.diag(self.weight.detach()).unsqueeze(-1)
-        weight, bias = other._combine_conv1d(
+        weight, bias = ConvLayer._combine_conv1d(
             other.weight, other.bias,
             self_weight, self.bias.detach()
         )
-        return ConvLayer(weight=weight, bias=bias, padding=other.padding, stride=other.stride)
+        if isinstance(other, ConvLayer):
+            return ConvLayer(weight=weight, bias=bias, padding=other.padding, stride=other.stride)
+        else:
+            return ConvLayer(weight=weight, bias=bias)
 
 
 class SnakeLinear(LinearActivation):
@@ -238,6 +245,43 @@ class GELULinear(LinearActivation):
 
     def original(self, x):
         return self.gelu(x)
+
+class LayerNormLinear():
+    def __init__(self, gamma: torch.Tensor, beta: torch.Tensor, eps: float = 1e-5):
+        self.channels = gamma.shape[0]
+        self.gamma = gamma.detach().clone()
+        self.bias = beta.detach().clone()
+        self.weight = torch.nn.Parameter(torch.ones(self.channels))
+        self.eps = eps
+
+    @staticmethod
+    def from_module(module: nn.LayerNorm):
+        if len(tuple(module.normalized_shape)) != 1:
+            raise ValueError("don't do this")
+        return LayerNormLinear(module.weight, module.bias, module.eps)
+
+    def original(self, x):
+        sigma = torch.sqrt(x.var(dim=1, unbiased=False) + self.eps)
+        mu = x.mean(dim=1)
+        return self.gamma.unsqueeze(-1) * (x - mu) / sigma + self.bias.unsqueeze(-1)
+
+    def solve(self, x):
+        # x: [batch, channel, time]
+        c = (1 / torch.sqrt(x.var(dim=1, unbiased=False) + self.eps)).mean() # constant
+        centering = torch.eye(self.channels) - 1/self.channels # [channel, channel]
+        self.weight = (torch.diag(self.gamma) @ centering * c).unsqueeze(-1) # [channel, channel, 1]
+
+    def forward(self, x):
+        # x: [batch, channel, time]
+        # Important note: nn.LayerNorm takes [batch, time, channel] as input as it can only do LayerNorm
+        # over the last channel. In Wav2Vec2, the model actually transposes (b c t -> b t c) to perform
+        # the operation and back again. This module will save me the trouble of doing that. 
+        # return self.weight @ x + self.bias
+        return nn.functional.conv1d(x, self.weight, self.bias)
+
+    def __matmul__(self, other: ConvLayer):
+        weight, bias = ConvLayer._combine_conv1d(other.weight, other.bias, self.weight, self.bias)
+        return ConvLayer(weight, bias, stride=other.stride)
 
 
 def oobleck_virtual_kernel(module: nn.Module, module_type: str, prev_latent: torch.Tensor = None) -> ConvLayer:
@@ -288,3 +332,24 @@ def oobleck_virtual_kernel(module: nn.Module, module_type: str, prev_latent: tor
         combined *= ConvLayer.from_module(module.conv2)
         return combined
     raise ValueError(f'"{module_type}" is not a valid module type')
+
+def wav2vec2_virtual_kernel(conv_layers, to_layer, prev_latent: torch.Tensor = None):
+    channels = conv_layers[0].conv.weight.shape[1]
+    combined = ConvLayer.identity(
+        features=channels,
+    )
+    latent = prev_latent.detach().clone()
+    for i in range(0, to_layer+1):
+        conv = ConvLayer.from_module(conv_layers[i].conv)
+        latent = conv(latent)
+
+        layer_norm = LayerNormLinear.from_module(conv_layers[i].layer_norm)
+        layer_norm.solve(latent)
+        latent = layer_norm.original(latent)
+
+        activation = GELULinear(latent.shape[1])
+        activation.solve(latent)
+        latent = nn.functional.gelu(latent)
+        combined = activation @ layer_norm @ conv @ combined
+    return combined
+        
