@@ -290,10 +290,15 @@ def oobleck_virtual_kernel(module: nn.Module, module_type: str, prev_latent: tor
         residual_stream = ConvLayer.identity(
             features=module.conv1.weight.shape[1],
         )
+        conv1 = ConvLayer.from_module(module.conv1)
+        conv2 = ConvLayer.from_module(module.conv2)
         if prev_latent is not None:
-            snake1_new = SnakeLinear.from_module(module.snake1)
-            snake1_new.solve(prev_latent)
-        return residual_stream + ConvLayer.from_module(module.conv2) @ ConvLayer.from_module(module.conv1)
+            snake1 = SnakeLinear.from_module(module.snake1)
+            snake1.solve(prev_latent)
+            snake2 = SnakeLinear.from_module(module.snake2)
+            snake2.solve(module.conv1(module.snake1(prev_latent)))
+            return residual_stream + conv2 @ snake2 @ conv1 @ snake1
+        return residual_stream + conv2 @ conv1
     
     if module_type == "block":
         res_units = (module.res_unit1, module.res_unit2, module.res_unit3)
