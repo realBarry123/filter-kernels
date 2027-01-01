@@ -1,4 +1,5 @@
 import torch
+import torchaudio
 from tqdm import tqdm
 import argparse
 
@@ -16,8 +17,18 @@ parser.add_argument(
 parser.add_argument(
     "--data_subset",
     type=str,
-    required=True,
+    default="all",
     choices=("all",),
+)
+parser.add_argument(
+    "--hp_cutoff",
+    type=float,
+    default=None
+)
+parser.add_argument(
+    "--lp_cutoff",
+    type=float,
+    default=None
 )
 parser.add_argument(
     "--output_dir",
@@ -32,8 +43,8 @@ parser.add_argument(
 )
 parser.add_argument(
     "--chunk_duration",
-    type=int,
-    default=2
+    type=float,
+    default=2.
 )
 parser.add_argument(
     "--batch_size",
@@ -63,6 +74,11 @@ loader = AudioSetDataset(
 ).get_minimal_loader(batch_size=args.batch_size, seed=args.seed)
 
 for x in loader: break # get the first element of loader
+
+if args.hp_cutoff is not None:
+    x = torchaudio.functional.highpass_biquad(x, sample_rate=44100, cutoff_freq=args.hp_cutoff)
+if args.lp_cutoff is not None:
+    x = torchaudio.functional.lowpass_biquad(x, sample_rate=44100, cutoff_freq=args.lp_cutoff)
 
 model = load(args.model_backend).to(args.device)
 
@@ -96,12 +112,21 @@ if args.model_backend == "sao1_oobleck":
             combined = res_unit_approx @ combined
             if i != res_index - 1: # no need to compute latent for last layer
                 latent = res_units[i](latent)
-    output_path = f"{args.output_dir}/vk_sao1_oobleck_{args.to_layer}_{args.data_subset}.pt"
-
+    
 elif args.model_backend == "wav2vec2":
-    output_path = f"{args.output_dir}/vk_wav2vec2_l{args.to_layer}_{args.data_subset}.pt"
     mono = x.mean(1, keepdim=True)
     combined = wav2vec2_virtual_kernel(model.feature_extractor.conv_layers, int(args.to_layer), mono)
+
+output_path = f"{args.output_dir}/vk_{args.model_backend}_l{args.to_layer}_{"%g" % args.chunk_duration}s_{args.seed}"
+if args.lp_cutoff is not None or args.hp_cutoff is not None:
+    output_path += "_"
+if args.hp_cutoff is not None:
+    output_path += str("%g" % args.hp_cutoff)
+if args.lp_cutoff is not None or args.hp_cutoff is not None:
+    output_path += "-"
+if args.lp_cutoff is not None:
+    output_path += str("%g" % args.lp_cutoff)
+output_path += ".pt"
 
 torch.save(combined, output_path)
 print("saved ConvLayer object at", output_path)

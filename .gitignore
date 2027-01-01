@@ -14,3 +14,4 @@ cache
 
 # Artifacts
 */artifacts/
+.DS_Store
