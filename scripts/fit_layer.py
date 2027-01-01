@@ -11,7 +11,7 @@ parser.add_argument(
     "--model_backend",
     type=str,
     required=True,
-    choices=("sao1_oobleck",),
+    choices=("sao1_oobleck", "wav2vec2")
 )
 parser.add_argument(
     "--data_subset",
@@ -22,8 +22,7 @@ parser.add_argument(
 parser.add_argument(
     "--output_dir",
     type=str,
-    default="modules",
-    choices=("sao1_oobleck"),
+    default="modules"
 )
 parser.add_argument(
     "--device",
@@ -39,12 +38,21 @@ parser.add_argument(
 parser.add_argument(
     "--batch_size",
     type=int,
-    default=129
+    default=64
 )
 parser.add_argument(
     "--seed",
     type=int,
     default=35006
+)
+parser.add_argument(
+    "--to_layer",
+    type=str,
+    required=True,
+    help=(
+        "The last linearized layer (inclusive). For architectures in the Wav2Vec2 family, "
+        "pass an int between 0–6. For Oobleck, use one of ('b0r1', 'b0r2', 'b0r3', 'b0')."
+    )
 )
 
 args = parser.parse_args()
@@ -59,19 +67,41 @@ for x in loader: break # get the first element of loader
 model = load(args.model_backend).to(args.device)
 
 if args.model_backend == "sao1_oobleck":
-    output_path = f"{args.output_dir}/vk_sao1_oobleck_b0r1_{args.data_subset}.pt"
-    combined = oobleck_virtual_kernel(
-        model.encoder.block[0].res_unit1, 
-        "res_unit", 
-        model.encoder.conv1(x)
-    ) @ ConvLayer.from_module(model.encoder.conv1)
+    block_index = int(args.to_layer[1])
+    if block_index != 0:
+        raise NotImplementedError("block indices greater than 0 are not yet implemented")
+    if len(args.to_layer) == 2:
+        combined = oobleck_virtual_kernel(
+            model.encoder.block[0], 
+            "block", 
+            model.encoder.conv1(x)
+        ) @ ConvLayer.from_module(model.encoder.conv1)
+    else:
+        res_index = int(args.to_layer[3])
+        if res_index > 3 or res_index < 1: 
+            raise ValueError("invalid residual layer index")
+        res_units = (
+            model.encoder.block[0].res_unit1,
+            model.encoder.block[0].res_unit2,
+            model.encoder.block[0].res_unit3,
+        )
+        combined = ConvLayer.from_module(model.encoder.conv1)
+        latent = model.encoder.conv1(x)
+        for i in range(res_index):
+            res_unit_approx = oobleck_virtual_kernel(
+                res_units[i], 
+                "res_unit", 
+                latent
+            )
+            combined = res_unit_approx @ combined
+            if i != res_index - 1: # no need to compute latent for last layer
+                latent = res_units[i](latent)
+    output_path = f"{args.output_dir}/vk_sao1_oobleck_{args.to_layer}_{args.data_subset}.pt"
 
 elif args.model_backend == "wav2vec2":
-    output_path = f"{args.output_dir}/vk_wav2vec2_l2_{args.data_subset}.pt"
-    combined = wav2vec2_virtual_kernel(model.feature_extractor.conv_layers, 2, x)
-
-else: 
-    raise NotImplementedError()
+    output_path = f"{args.output_dir}/vk_wav2vec2_l{args.to_layer}_{args.data_subset}.pt"
+    mono = x.mean(1, keepdim=True)
+    combined = wav2vec2_virtual_kernel(model.feature_extractor.conv_layers, int(args.to_layer), mono)
 
 torch.save(combined, output_path)
 print("saved ConvLayer object at", output_path)
