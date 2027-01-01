@@ -261,8 +261,8 @@ class LayerNormLinear():
         return LayerNormLinear(module.weight, module.bias, module.eps)
 
     def original(self, x):
-        sigma = torch.sqrt(x.var(dim=1, unbiased=False) + self.eps)
-        mu = x.mean(dim=1)
+        sigma = torch.sqrt(x.var(dim=1, unbiased=False, keepdim=True) + self.eps)
+        mu = x.mean(dim=1, keepdim=True)
         return self.gamma.unsqueeze(-1) * (x - mu) / sigma + self.bias.unsqueeze(-1)
 
     def solve(self, x):
